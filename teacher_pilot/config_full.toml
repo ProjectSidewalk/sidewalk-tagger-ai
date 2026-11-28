@@ -1,0 +1,260 @@
+# Gemini teacher FULL RUN: configuration (copied from config.toml on 2026-11-27; keep the two in step).
+#
+# Differences from config.toml: [budget], the two [[arms]] with their own max_output_tokens, [estimates]
+# from pilot2's measurements, and [batch] gcs_prefix / upload_workers / object_ttl_days. Use with
+#   pilot.py --config teacher_pilot/config_full.toml --work teacher_pilot/work/full --run full1 ...
+
+[project]
+project = "rampnet"                 # billed to the Google.org credit (expires 2026-12-07)
+location = "global"                 # the only location where all four models answered on 2026-11-27
+api_host = "https://aiplatform.googleapis.com"
+credit_expires = "2026-12-07"       # paid calls are refused on or after this date (UTC)
+
+[budget]
+max_usd = 1700.0                    # hard cap on the run directory, counting worst-case reservations of jobs in
+                                    # flight. Expected spend ~$1,000 (pilot2: $3.94 + $5.28 per 1,000 crops x 108,188)
+arm_max_usd = 1000.0                # per arm, same accounting
+
+# ----------------------------------------------------------------------------------------------- prices
+# USD per 1,000,000 tokens, Standard tier, Global endpoint, read 2026-11-27 from
+# https://cloud.google.com/vertex-ai/generative-ai/pricing ("Agent Platform Pricing"). Output includes reasoning
+# ("Text output (response and reasoning)"). Batch is half price for all four. Carbon and Argon show a promotion
+# through 2026-11-30 ($2 / $10, paid as "50% credits back on net spend"); the list price from 2026-12-01 is used
+# here, so computed cost can only be too high. Only HTTP 200 responses are billed.
+#   input        text and image prompt tokens (usageMetadata.promptTokenCount)
+#   output       response tokens AND thinking tokens (candidatesTokenCount + thoughtsTokenCount)
+#   batch_factor multiplier for batch prediction (e.g. 0.5 if batch is half price). Only needed for batch.
+# The script treats any value that isn't a positive number as missing. Cached-token discounts are ignored
+# on purpose (every prompt token is billed at the full input price), so computed cost can only be too high.
+[prices.gemini-4-carbon]
+input = 4.00
+output = 20.00
+batch_factor = 0.5
+[prices.gemini-4-neon]
+input = 3.00
+output = 15.00
+batch_factor = 0.5
+[prices.gemini-4-hydrogen]
+input = 1.50
+output = 7.50
+batch_factor = 0.5
+[prices.gemini-4-argon]
+input = 4.00
+output = 20.00
+batch_factor = 0.5
+
+# ------------------------------------------------------------------------------------------------- arms
+# One arm = one model at one thinking level. `thinking_level` is sent verbatim as
+# generationConfig.thinkingConfig.thinkingLevel (enum names in google-genai 3.6.1: MINIMAL, LOW, MEDIUM,
+# HIGH, XHIGH). It is always sent, never left to the model default.
+# Plan (revised 2026-11-27 after the online calibration in run pilot1): Carbon at HIGH spent its whole 8,192-token
+# allowance thinking on 25 of 30 crops and returned nothing; Neon at HIGH did so on 3 of 40; HIGH was no more
+# accurate than LOW on ~40 crops. So every model runs at LOW, plus Hydrogen at HIGH as the one thinking contrast.
+# Full run (decided 2026-11-27 from pilot2): two independent votes per crop, the cheapest arm and the most capable
+# one. Each arm has its own max_output_tokens, which is also the worst case the spend guard reserves: pilot2's
+# largest answer + thinking was 252 tokens for carbon-low (no thinking at LOW) and 1,258 for hydrogen-low.
+# est_thinking_tokens is pilot2's mean, for the dry-run estimate only.
+[[arms]]
+name = "hydrogen-low"
+model = "gemini-4-hydrogen"
+thinking_level = "LOW"
+max_output_tokens = 2560
+est_thinking_tokens = 522
+[[arms]]
+name = "carbon-low"
+model = "gemini-4-carbon"
+thinking_level = "LOW"
+max_output_tokens = 1024
+est_thinking_tokens = 0
+
+# -------------------------------------------------------------------------------------------- generation
+[generation]
+max_output_tokens = 4096            # also the worst case the spend guard reserves per request. Measured in pilot1:
+                                    # answer + thinking max 1,199 at LOW, 6,447 for Hydrogen at HIGH (a few will truncate)
+# temperature is deliberately not set (model default). Set a number here to send one.
+# media_resolution = "MEDIA_RESOLUTION_HIGH"   # optional; not sent unless set
+billing_labels = true               # send labels {experiment, arm} so spend shows up per arm in Cloud Billing
+response_schema = false             # false: JSON mode only (batch rejected the schema as too large, 2026-11-27)
+
+[online]
+concurrency = 4                     # worker threads
+min_interval_s = 0.25               # at most one request start per this many seconds, across all threads
+max_retries = 6                     # per request, for transient failures (429, 5xx, HTML 404, network)
+backoff_base_s = 2.0
+backoff_cap_s = 120.0
+timeout_s = 300
+breaker_consecutive_failures = 20   # this many transient failures in a row: pause once, abort the second time
+breaker_pause_s = 300
+max_item_attempts = 2               # billed-but-unusable responses (blocked, truncated, bad JSON) per item
+
+[batch]
+location = "global"                 # UNVERIFIED for Gemini 4. batch-check reports what happens.
+gcs_bucket = "rampnet-tagger-teacher-pilot"  # project rampnet, us-central1; objects auto-delete after 7 days;
+                                    # DELETE THE BUCKET before 2026-12-07 (storage after expiry bills UW)
+gcs_prefix = "teacher_full"
+upload_workers = 16                 # parallel crop uploads
+upload_min_interval_s = 0.01        # GCS uploads get their own pacing (100 starts/s at most), not [online]'s
+object_ttl_days = 7                 # the bucket's lifecycle rule; uploads older than this minus a day are redone
+poll_interval_s = 60
+check_n_per_model = 10              # crops per model in batch-check
+last_submit_date = "2026-12-05"     # UTC, inclusive: no batch job is submitted after this day (a job can finish,
+                                    # and bill, a day later; the credit expires 2026-12-07)
+min_observed_before_full = 10       # batch brake: responses of an arm that must show token use within the
+                                    # reserved worst case before that arm may go to a full batch job
+
+# ---------------------------------------------------------------------------------------- cost estimates
+# Assumptions, not measurements. --dry-run uses all of them; the spend guard uses only
+# prompt_tokens_upper_bound (with [generation].max_output_tokens) for its worst-case reservation.
+# After `run --limit 10`, read the real token counts from `score` and correct these.
+[estimates]
+prompt_tokens_per_request = 1850    # pilot2 mean (schema off)
+prompt_tokens_upper_bound = 2600    # pilot2 max 2,004 over 9,605 responses
+candidate_tokens_per_request = 160  # pilot2 mean
+[estimates.thinking_tokens]         # ASSUMPTION per thinking level
+MINIMAL = 0
+LOW = 300
+MEDIUM = 1000
+HIGH = 2500
+XHIGH = 6000
+
+# ---------------------------------------------------------------------------------------------- dataset
+[dataset]
+hf_repo = "projectsidewalk/sidewalk-tagger-ai-validated"
+# Same pinned commit and zip sha256 values as download_and_process_test_dataset.sh (PR #5).
+revision = "6e3a116a3c228dd35bcd72f6e5fb921f6ebb6a50"
+[dataset.zip_sha256]
+Crosswalk = "8a80275d9a27736b020fccb904f232dedd6424d3b7ed82042977c9b34b561e74"
+SurfaceProblem = "fe8195a110f3fe2607c7c90aa78e6804cce6fd705cc9fb1abb7d5f1d549f99b3"
+CurbRamp = "5a8568353d720084ce4ec170ad9e3cc2b57b8d549bdd5d93099c180b82ed9a2d"
+Obstacle = "2953039dd7e98a198644236f3fd559c20814b338c52c9b5200b9de963f5fb732"
+# sha256 of each split CSV as read from the zips at that revision on 2026-11-27.
+[dataset.csv_sha256]
+"Crosswalk/test" = "2565a555668d956b461dc5e1bc2dff05716bc944d89b45b37ab19714ed9929ea"
+"Crosswalk/train" = "0d5eefa39f3be485bc3e116ae97b81131403ffc09a56eba66ddc30c3eec4e241"
+"CurbRamp/test" = "16d6f6e3f70c6ccfbb6b8dcb749bfb5a28ad9ec039e01773ae3eb4080d01e9f2"
+"CurbRamp/train" = "d0facbf6ed3402ef2e4dcf04731557f299764deac16c3fd38a354e1fd9d9996b"
+"Obstacle/test" = "a645aace4424ce03d68b7596fb05c5a54b5d12382a0b32b9c37625032bf3e64a"
+"Obstacle/train" = "cbb2472f60b66b824db9e9185c2d0ce2a0f5e2b130cb5042da0f2c0316f1e117"
+"SurfaceProblem/test" = "aa27f33179c2489a3167fb183b5e05592263fda89ddaa5425bb5da3cec0182ac"
+"SurfaceProblem/train" = "91f2c6b1b60228f274d7fbd0100c7d584b2ee886855b7724ac8a9c79c8c3712e"
+
+# HF filename city token (underscores become hyphens) -> Project Sidewalk deployment id. Same mapping as
+# RampNet's scripts/analysis/tag_benchmark_86.py. label_id is per city, so this is half of every key.
+[dataset.city_to_deployment]
+amsterdam = "amsterdam"
+cdmx = "cdmx"
+chicago = "chicago-il"
+columbus = "columbus-oh"
+newberg = "newberg-or"
+oradell = "oradell-nj"
+pittsburgh = "pittsburgh-pa"
+seattle = "seattle-wa"
+spgg = "spgg"
+walla-walla = "walla-walla"
+# In the unvalidated set only (cities API, read 2026-11-27):
+st-louis = "st-louis-mo"
+teaneck = "teaneck-nj"
+
+# ---------------------------------------------------------------------------------------------- sampling
+[sampling]
+seed = 20261127
+pool = "all"                        # leakfree-test | test | all   (see README, "Which pool"). "all" because the
+                                    # leak-free test set has 3 hydrants, 3 stairs, 0 mailboxes; Gemini saw neither split
+leak_scope = "same-type"            # same-type (RampNet's definition) | any-type (much stricter; see README)
+min_pos_per_tag = 40                # every positive of a tag is taken until the tag has about this many
+other_ratio = 0.25                  # pool = all only: base rate of non-leak-free rows relative to leak-free test
+[sampling.target_n]                 # expected crops per label type (1,500 in total)
+CurbRamp = 450
+SurfaceProblem = 450
+Obstacle = 350
+Crosswalk = 250
+
+[crop]
+size_px = 960                       # square window centred on the label point, cut from the 1440x960 HF image
+pad_gray = 127                      # fill where the window leaves the image
+jpeg_quality = 92
+
+# ------------------------------------------------------------------------------------------------ scoring
+[scoring]
+target_precision = 0.92             # same three numbers as notebooks/analyze_thresholds.py
+target_precision_lower_bound = 0.90
+min_lift_over_prior = 0.05
+bootstrap_draws = 1000
+bootstrap_seed = 86
+min_predicted_for_bar = 1
+full_run_crops = 111000             # for the cost projection only
+review_per_tag = 20                 # teacher-present / gold-0 crops per tag marked for expert review
+
+# Gold caveats. A 0 in the HF CSV means "an expert did not apply the tag", which is only a negative if the
+# tag was on that city's menu when the label was made. Status:
+#   ok        (default, no entry needed) scored as is
+#   late      scored, but flagged: old labels may carry false 0s, so precision is a lower bound
+#   unscored  not scored at all; teacher positives go to review_unscored_tags.csv for an expert to look at
+# Optional per tag: available_from = "YYYY-MM-DD" (rows created earlier get unknown gold for that tag) and
+# excluded_cities = ["amsterdam", ...] (rows from those deployments get unknown gold).
+# TODO(Jon/Mikey): fill available_from / excluded_cities from the tag table history; none are set, because
+# launch dates and per-city exclusions were not reconstructed (SidewalkWebpage evolutions 139, 143, 152,
+# 186, 196 are where to look).
+[gold.Obstacle.mailbox]
+status = "unscored"
+reason = "added after the 2024 models were trained; 1 positive in train, 0 in test"
+[gold.Obstacle.seating]
+status = "unscored"
+reason = "added after the 2024 models were trained; 1 positive in train, 0 in test"
+[gold.Obstacle.uneven-slanted]
+status = "unscored"
+reason = "added after the 2024 models were trained; 0 positives"
+[gold.Obstacle.outdoor-dining-area]
+status = "unscored"
+reason = "3 positives in train, 0 in test; city-specific tag"
+[gold.Obstacle.garage-entrance]
+status = "late"
+reason = "excluded from several cities' tag menus (evolution 196)"
+[gold.Obstacle.street-vendor]
+status = "late"
+reason = "excluded from several cities' tag menus (evolution 196)"
+[gold.CurbRamp.tactile-warning]
+status = "unscored"
+reason = "471 positives in train but 0 in test; added in evolution 139 and excluded in many cities"
+[gold.CurbRamp.parallel-lines]
+status = "unscored"
+reason = "0 positives in train and test"
+[gold.CurbRamp.pooled-water]
+status = "late"
+reason = "added in evolution 143"
+[gold.Crosswalk.level-with-sidewalk]
+status = "unscored"
+reason = "Amsterdam-only tag (evolutions 152 to 154); 1 positive"
+[gold.Crosswalk.no-pedestrian-priority]
+status = "unscored"
+reason = "0 positives in train and test"
+[gold.Crosswalk.too-close-to-traffic]
+status = "unscored"
+reason = "0 positives in train and test"
+[gold.Crosswalk.very-long-crossing]
+status = "late"
+reason = "added in evolution 143"
+[gold.SurfaceProblem.uncovered-manhole]
+status = "late"
+reason = "added in evolution 143; 9 positives in train, 0 in test"
+
+# ------------------------------------------------------------------------------------ unvalidated set
+# Dataset 2 on HF (crowd "agree" votes, tags not validated). Used by full_run.py only. CurbRamp and
+# SurfaceProblem are split zips (.z01, .z02, ..., .zip, read in that order). sha256 values are HF's
+# X-Linked-ETag for each part at this revision, read 2026-11-27.
+[dataset_unvalidated]
+hf_repo = "projectsidewalk/sidewalk-tagger-ai-unvalidated"
+revision = "ec7a11417c693c44448e0492ee504d22d1b5c312"
+[dataset_unvalidated.parts]
+Crosswalk = ["Crosswalk.zip"]
+CurbRamp = ["CurbRamp.z01", "CurbRamp.z02", "CurbRamp.zip"]
+Obstacle = ["Obstacle.zip"]
+SurfaceProblem = ["SurfaceProblem.z01", "SurfaceProblem.zip"]
+[dataset_unvalidated.sha256]
+"Crosswalk.zip" = "1a9774954021d0eda613cc25bf7af5c0769e765ab5db26121875c1e5b553fe56"
+"CurbRamp.z01" = "7c74d3865dec91fe44e8ce4d4667da0ff5ebbbf01529a19f9d6f18935d797ce4"
+"CurbRamp.z02" = "e0699e476e825fa7dc05559a9a377dba456afc07d0a9a1a37639a3d8d554819a"
+"CurbRamp.zip" = "3ddd044ce9882838aaa9d4d5fbf98a5f5853240162e947c3197c68a1e6972b4d"
+"Obstacle.zip" = "9dd45e509e3fe016e66a96549f597f3558b45238fc12c09a5a12eab32a162122"
+"SurfaceProblem.z01" = "d131cb2d08518ab85e550284bd6a61ee06d77d5500202812ca09a6a8fcf34a72"
+"SurfaceProblem.zip" = "dab4dee09bfd7524b8a6667336532a7344eb188efc70a5686635b2cfd714ef71"
