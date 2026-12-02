@@ -100,6 +100,18 @@ def save_verdict(work, disagreements_csv, item, verdict, note, now=None):
     return row
 
 
+# Definitions of unfamiliar words in the prompt questions, shown when the reviewer hovers over or tabs
+# to the word. Display only: the models never saw them, and prompts_v1.json stays unchanged because
+# runs record its sha256. Keys match whole words, case-insensitively.
+GLOSSARY = {
+    "setts": (
+        "Rectangular blocks of cut stone, usually granite, with flat tops and regular joints, laid in "
+        "rows; in the US often called Belgian block or granite pavers. Cobblestones, by contrast, are "
+        "rounded, naturally worn stones with a lumpy surface."
+    ),
+}
+
+
 def tag_questions(prompts):
     """{(label_type, tag): (question, when)}: the prompt question behind each tag and the answer that sets it."""
     out = {}
@@ -123,8 +135,7 @@ def load_items(disagreements_csv, work, prompts, include_all=False):
         q, when = qs.get((r["label_type"], r["tag"]), ("", "present"))
         saved = store.get((r["label_uid"], r["tag"]), {})
         items.append({"label_uid": r["label_uid"], "label_type": r["label_type"], "tag": r["tag"],
-                      "crop_file": r["crop_file"], "question": q, "when": when,
-                      "feature": prompts["label_types"].get(r["label_type"], {}).get("feature", r["label_type"]),
+                      "crop_file": r["crop_file"], "question": q, "when": when,                      "feature": prompts["label_types"].get(r["label_type"], {}).get("feature", r["label_type"]),
                       "verdict": saved.get("expert_verdict") or r.get("expert_verdict") or "",
                       "note": saved.get("expert_note") or r.get("expert_note") or ""})
     return items
@@ -133,7 +144,8 @@ def load_items(disagreements_csv, work, prompts, include_all=False):
 def make_handler(items, crops_dir, work, disagreements_csv, title):
     by_key = {(i["label_uid"], i["tag"]): i for i in items}
     crop_names = {i["crop_file"] for i in items}
-    page = PAGE.replace("__TITLE__", html.escape(title))
+    page = (PAGE.replace("__TITLE__", html.escape(title))
+            .replace("__GLOSSARY__", json.dumps(GLOSSARY).replace("</", "<\\/")))
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *a):  # keep the terminal quiet
@@ -244,7 +256,10 @@ PAGE = r"""<!doctype html>
   .bar { flex: 1 1 200px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
   .bar > div { height: 100%; background: var(--accent); width: 0; }
   figure { margin: 0; position: relative; background: #808080; border-radius: 6px; overflow: hidden; }
-  figure img { display: block; width: 100%; height: auto; max-height: 82vh; object-fit: contain; }
+  figure img { display: block; width: 100%; height: auto; max-height: 82vh; object-fit: contain;
+               cursor: zoom-in; transition: transform .12s ease-out; }
+  figure.zoomed img { transform: scale(3); cursor: zoom-out; }
+  figure.zoomed.cross::before, figure.zoomed.cross::after { display: none; }  /* center mark is wrong once zoomed */
   .cross::before, .cross::after { content: ""; position: absolute; background: rgba(255, 60, 60, .85);
          pointer-events: none; }
   .cross::before { left: 50%; top: calc(50% - 22px); width: 2px; height: 44px; margin-left: -1px; }
@@ -253,8 +268,25 @@ PAGE = r"""<!doctype html>
           display: flex; flex-direction: column; gap: 14px; align-self: start; min-width: 0; }
   .type { color: var(--muted); font-size: .85rem; text-transform: uppercase; letter-spacing: .05em; margin: 0; }
   .tag { font-size: 1.5rem; font-weight: 650; margin: 0; overflow-wrap: anywhere; }
+  /* "New tag" cue: a banner over the image plus a flash on the tag name when the tag changes. */
+  .tagpos { color: var(--muted); font-size: .85rem; margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+  .newtag { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 5;
+            background: var(--focus); color: #111; font-weight: 650; padding: 8px 16px; border-radius: 6px;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, .3); pointer-events: none; white-space: nowrap; }
+  .tagbox.is-new { animation: flash 1.6s ease-out; border-radius: 6px; }
+  @keyframes flash { 0%, 40% { background: var(--focus); color: #111; box-shadow: 0 0 0 6px var(--focus); }
+                     100% { background: transparent; box-shadow: 0 0 0 6px transparent; } }
+  @media (prefers-reduced-motion: reduce) { .tagbox.is-new { animation: none; outline: 3px solid var(--focus); } }
   .q { margin: 0; }
   .when { margin: 0; color: var(--muted); font-size: .9rem; }
+  /* Glossary terms: dotted underline; the definition pops up on hover or keyboard focus. */
+  .term { position: relative; text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+  .term:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; border-radius: 2px; }
+  .term .tip { position: absolute; left: 0; top: calc(100% + 6px); z-index: 10; width: 280px;
+               padding: 8px 10px; font-size: .85rem; line-height: 1.4; background: var(--fg); color: var(--bg);
+               border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, .25); visibility: hidden; opacity: 0;
+               transition: opacity .1s; pointer-events: none; }
+  .term:hover .tip, .term:focus .tip { visibility: visible; opacity: 1; }
   .answers { display: grid; gap: 8px; }
   button { font: inherit; border: 2px solid var(--line); background: var(--panel); color: var(--fg);
            border-radius: 6px; padding: 9px 12px; cursor: pointer; text-align: left; }
@@ -275,6 +307,7 @@ PAGE = r"""<!doctype html>
   #status { min-height: 1.3em; font-size: .9rem; }
   #status.err { color: var(--no); }
   details { font-size: .85rem; color: var(--muted); }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   kbd { font: .8rem ui-monospace, monospace; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
 </style>
 </head>
@@ -287,15 +320,17 @@ PAGE = r"""<!doctype html>
   </header>
   <figure id="fig" class="cross">
     <img id="img" alt="">
+    <div class="newtag" id="newtag" hidden></div>
   </figure>
   <aside aria-label="Answer for this crop">
-    <div>
+    <div class="tagbox" id="tagbox">
       <p class="type" id="type"></p>
       <p class="tag" id="tag"></p>
+      <p class="tagpos" id="tagpos"></p>
     </div>
+    <div class="visually-hidden" id="tagannounce" role="status" aria-live="assertive"></div>
     <p class="q" id="q"></p>
-    <p class="when" id="when"></p>
-    <div class="answers" role="group" aria-label="Does the tag apply?">
+    <p class="when" id="when"></p>    <div class="answers" role="group" aria-label="Does the tag apply?">
       <button id="b-present" data-v="present" aria-pressed="false">Tag applies <kbd>1</kbd></button>
       <button id="b-absent" data-v="absent" aria-pressed="false">Doesn't apply <kbd>2</kbd></button>
       <button id="b-cannot_tell" data-v="cannot_tell" aria-pressed="false">Can't tell from this crop <kbd>3</kbd></button>
@@ -314,7 +349,8 @@ PAGE = r"""<!doctype html>
     <details>
       <summary>Keys and what to judge</summary>
       <p><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> answer and move on, <kbd>&larr;</kbd> <kbd>&rarr;</kbd> move,
-      <kbd>N</kbd> next unanswered, <kbd>X</kbd> center mark on or off, <kbd>0</kbd> clear the answer.</p>
+      <kbd>N</kbd> next unanswered, <kbd>X</kbd> center mark on or off,
+      <kbd>Z</kbd> or click the image to magnify 3x (move the mouse to pan, <kbd>Esc</kbd> to zoom out), <kbd>0</kbd> clear the answer.</p>
       <p>Judge only the labelled feature at the center mark. A model said this tag applies and no
       Project Sidewalk user applied it. Which models said so is hidden on purpose.</p>
     </details>
@@ -325,15 +361,69 @@ PAGE = r"""<!doctype html>
   const $ = (id) => document.getElementById(id);
   let items = [], i = 0;
 
+  const GLOSSARY = __GLOSSARY__;
+  const termRe = Object.keys(GLOSSARY).length
+    ? new RegExp(`\\b(${Object.keys(GLOSSARY).join("|")})\\b`, "gi") : null;
+
+  /**
+   * Writes text into el, wrapping each glossary word in a focusable span whose definition shows on
+   * hover or focus. Built from text nodes, so nothing in the question is parsed as HTML.
+   * e.g. "brick, cobblestone or setts" -> "brick, cobblestone or " + <span class="term">setts<tip/></span>
+   */
+  function renderQuestion(el, text) {
+    el.replaceChildren();
+    let last = 0;
+    for (const m of termRe ? text.matchAll(termRe) : []) {
+      el.append(text.slice(last, m.index));
+      const term = document.createElement("span");
+      term.className = "term"; term.tabIndex = 0;
+      const tip = document.createElement("span");
+      tip.className = "tip"; tip.setAttribute("role", "tooltip");
+      tip.textContent = GLOSSARY[m[0].toLowerCase()];
+      tip.id = `tip-${m.index}`; term.setAttribute("aria-describedby", tip.id);
+      term.append(m[0], tip);
+      el.append(term);
+      last = m.index + m[0].length;
+    }
+    el.append(text.slice(last));
+  }
+
+  const tagKey = (x) => `${x.label_type}/${x.tag}`;
+  let shownKey = null, bannerTimer = null;
+
+  /**
+   * Shows "k of n" for the current tag, and when the tag differs from the last one shown, flashes the
+   * tag name, puts a "New tag" banner over the image for a few seconds, and announces it to screen
+   * readers. Items arrive grouped by label type and tag, so this fires once per group.
+   */
+  function showTagChange(it) {
+    const key = tagKey(it);
+    const group = items.filter((x) => tagKey(x) === key);
+    $("tagpos").textContent = `item ${group.indexOf(it) + 1} of ${group.length} for this tag`;
+    if (key === shownKey) return;
+    const first = shownKey === null;
+    shownKey = key;
+    if (first) return;  // no cue on page load
+    const box = $("tagbox");
+    box.classList.remove("is-new"); void box.offsetWidth; box.classList.add("is-new");  // restart animation
+    $("newtag").textContent = `New tag: ${it.label_type} · ${it.tag}`;
+    $("newtag").hidden = false;
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(() => { $("newtag").hidden = true; }, 3000);
+    $("tagannounce").textContent = `New tag: ${it.tag}, ${group.length} items`;
+  }
+
   /** Shows item i: image, tag, question and any saved answer. */
   function show() {
     const it = items[i];
+    unzoom();
     $("img").src = "/crops/" + encodeURIComponent(it.crop_file);
     $("img").alt = `${it.feature} crop ${it.label_uid}, centered on the labelled feature`;
     $("full").href = $("img").src;
     $("type").textContent = it.label_type;
     $("tag").textContent = it.tag;
-    $("q").textContent = it.question || "(no prompt question maps to this tag)";
+    showTagChange(it);
+    renderQuestion($("q"), it.question || "(no prompt question maps to this tag)");
     $("when").textContent = it.when === "absent"
       ? "This tag applies when the answer to the question is NO."
       : "This tag applies when the answer to the question is YES.";
@@ -365,6 +455,24 @@ PAGE = r"""<!doctype html>
     }
   }
 
+  /**
+   * Magnifier: click the image (or press Z) to zoom 3x; while zoomed, the zoom follows the mouse,
+   * so moving the pointer pans. Click again, press Z or Esc, or change item to zoom back out.
+   */
+  function zoomAt(e) {
+    const r = $("img").getBoundingClientRect();
+    const x = e ? ((e.clientX - r.left) / r.width) * 100 : 50;
+    const y = e ? ((e.clientY - r.top) / r.height) * 100 : 50;
+    $("img").style.transformOrigin = `${x}% ${y}%`;
+  }
+  function unzoom() { $("fig").classList.remove("zoomed"); $("img").style.transformOrigin = ""; }
+  function toggleZoom(e) {
+    if ($("fig").classList.contains("zoomed")) return unzoom();
+    zoomAt(e); $("fig").classList.add("zoomed");
+  }
+  $("img").addEventListener("click", toggleZoom);
+  $("img").addEventListener("mousemove", (e) => { if ($("fig").classList.contains("zoomed")) zoomAt(e); });
+
   function go(j) { i = Math.max(0, Math.min(items.length - 1, j)); show(); }
   function nextOpen() {
     for (let k = 1; k <= items.length; k++) {
@@ -393,6 +501,8 @@ PAGE = r"""<!doctype html>
     else if (k === "arrowright") go(i + 1);
     else if (k === "n") nextOpen();
     else if (k === "x") $("fig").classList.toggle("cross");
+    else if (k === "z") toggleZoom(null);
+    else if (k === "escape") unzoom();
     else return;
     e.preventDefault();
   });
