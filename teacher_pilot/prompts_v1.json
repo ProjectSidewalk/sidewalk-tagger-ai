@@ -1,0 +1,90 @@
+{
+  "version": "v1",
+  "status": "FROZEN 2026-11-27 (sha256 e0618fd99321), the wording used for pilot2 and the full run. Jon approved it; Mikey has not reviewed it. Any edit changes prompt_sha256: make a prompts_v2.json and a new --run name instead.",
+  "answer_values": ["present", "absent", "cannot_tell"],
+  "system": "You examine street-level imagery for a sidewalk accessibility audit used by people with mobility disabilities. Answer strictly from what is visible in the image. Do not guess from what is typical for a street like this one.",
+  "user_template": "This image is a crop from a Google Street View panorama. A Project Sidewalk contributor labelled a {feature} here, and the labelled {feature} is at the exact center of the image. Flat gray areas at an edge are padding, not part of the scene.\n\n{type_note}\n\nAnswer every question below about the {feature} at the center, not about other objects elsewhere in the image. For each question answer exactly one of:\n- \"present\": yes, and you can see it in the image.\n- \"absent\": no, and the relevant part of the scene is visible well enough to say so.\n- \"cannot_tell\": the relevant part is hidden, too far away, too blurry or out of frame, or answering would need a guess or a measurement the image does not support.\n\nQuestions:\n{questions}\n\nReturn one JSON object with exactly these keys, each set to \"present\", \"absent\" or \"cannot_tell\".",
+  "label_types": {
+    "CurbRamp": {
+      "feature": "curb ramp",
+      "type_note": "A curb ramp is the sloped cut in the curb that lets a wheelchair move between the sidewalk and the street.",
+      "questions": [
+        {"key": "target_visible", "question": "Is a curb ramp visible at or very near the center of the image?", "maps": []},
+        {"key": "tactile_domes", "question": "Is a tactile warning surface visible on the ramp: a panel of small raised truncated domes, often yellow, red, white or dark gray?", "maps": [{"tag": "tactile-warning", "when": "present"}, {"tag": "missing-tactile-warning", "when": "absent"}]},
+        {"key": "parallel_lines", "question": "Does the ramp surface have parallel grooves or raised parallel bars (a line pattern rather than domes)?", "maps": [{"tag": "parallel-lines", "when": "present"}]},
+        {"key": "narrow", "question": "Is the ramp's sloped travel surface, not counting its flared sides, clearly too narrow for a wheelchair (narrower than about 1 meter)?", "maps": [{"tag": "narrow", "when": "present"}]},
+        {"key": "no_landing_space", "question": "At the top of the ramp, is there too little level ground to stop and turn a wheelchair, for example because the ramp runs straight into a wall, fence, pole, planting or a very narrow sidewalk?", "maps": [{"tag": "not-enough-landing-space", "when": "present"}]},
+        {"key": "lip_at_street", "question": "Where the bottom of the ramp meets the street, is there a visible lip, step, gap or drop, so that the ramp is not flush with the road surface?", "maps": [{"tag": "not-level-with-street", "when": "present"}]},
+        {"key": "points_into_traffic", "question": "Would a person rolling straight down the ramp be sent into the middle of the intersection or into a traffic lane, rather than into a crosswalk or straight across one street? (Typical case: a single diagonal ramp at the corner apex.)", "maps": [{"tag": "points-into-traffic", "when": "present"}]},
+        {"key": "pooled_water", "question": "Is there standing water pooled on the ramp or at its base?", "maps": [{"tag": "pooled-water", "when": "present"}]},
+        {"key": "debris", "question": "Is there debris collected on the ramp or at its base, such as leaves, mud, gravel or litter?", "maps": []},
+        {"key": "steep", "question": "Is the ramp visibly much steeper than an ordinary curb ramp (a short, sharp slope)?", "maps": [{"tag": "steep", "when": "present"}]},
+        {"key": "surface_damage", "question": "Is the ramp's own surface damaged: cracked, broken, crumbling, heaved or holed?", "maps": [{"tag": "surface-problem", "when": "present"}]}
+      ]
+    },
+    "Crosswalk": {
+      "feature": "crosswalk",
+      "type_note": "A crosswalk is the part of the roadway where pedestrians cross, marked or unmarked.",
+      "questions": [
+        {"key": "target_visible", "question": "Is a crosswalk visible at or very near the center of the image?", "maps": []},
+        {"key": "brick_cobblestone", "question": "Is the crossing surface made of brick, cobblestone or setts rather than asphalt or concrete?", "maps": [{"tag": "brick-cobblestone", "when": "present"}]},
+        {"key": "broken_surface", "question": "Is the road surface inside the crossing broken: potholes, wide cracks, crumbling or missing pieces?", "maps": [{"tag": "broken-surface", "when": "present"}]},
+        {"key": "bumpy", "question": "Is the crossing surface visibly bumpy or rough, for example patched asphalt, ridges or rough stones, so that a wheelchair would be jolted?", "maps": [{"tag": "bumpy", "when": "present"}]},
+        {"key": "level_with_sidewalk", "question": "Is this a raised crossing, with the crossing surface at sidewalk height so that no curb ramp is needed?", "maps": [{"tag": "level-with-sidewalk", "when": "present"}]},
+        {"key": "no_pedestrian_priority", "question": "Does the crossing lack anything that gives pedestrians priority: no zebra stripes, no pedestrian signal and no yield or stop control for vehicles?", "maps": [{"tag": "no-pedestrian-priority", "when": "present"}]},
+        {"key": "paint_fading", "question": "Are the crosswalk's painted markings visibly faded, worn away or partly missing?", "maps": [{"tag": "paint-fading", "when": "present"}]},
+        {"key": "rail_tram_track", "question": "Do rail or tram tracks run through the crossing?", "maps": [{"tag": "rail-tram-track", "when": "present"}]},
+        {"key": "too_close_to_traffic", "question": "Does the crossing run directly alongside moving traffic with no separation, so that a person crossing is unusually close to passing vehicles?", "maps": [{"tag": "too-close-to-traffic", "when": "present"}]},
+        {"key": "uneven_surface", "question": "Is the crossing surface uneven: tilted sideways, sunken, heaved or with changes in level?", "maps": [{"tag": "uneven-surface", "when": "present"}]},
+        {"key": "very_long_crossing", "question": "Is the crossing very long: about five or more traffic lanes to cross without a median or refuge island?", "maps": [{"tag": "very-long-crossing", "when": "present"}]}
+      ]
+    },
+    "Obstacle": {
+      "feature": "obstacle in the pedestrian path",
+      "type_note": "The label marks something that blocks or narrows the walking path. The questions ask what that obstacle is. An object counts only if it is the obstacle in the path at the center; the same kind of object standing clear of the path elsewhere in the image does not count.",
+      "questions": [
+        {"key": "target_visible", "question": "Is something blocking or narrowing the pedestrian path visible at or very near the center of the image?", "maps": []},
+        {"key": "construction", "question": "Is the obstacle construction-related: barriers, cones, fencing, scaffolding, materials or an open work area?", "maps": [{"tag": "construction", "when": "present"}]},
+        {"key": "fire_hydrant", "question": "Is the obstacle a fire hydrant?", "maps": [{"tag": "fire-hydrant", "when": "present"}]},
+        {"key": "garage_entrance", "question": "Is the obstacle a garage or driveway entrance that cuts across the walking path?", "maps": [{"tag": "garage-entrance", "when": "present"}]},
+        {"key": "height_difference", "question": "Is the obstacle an abrupt change in height in the path, such as a step, a raised slab or a curb with no ramp?", "maps": [{"tag": "height-difference", "when": "present"}]},
+        {"key": "litter_garbage", "question": "Is the obstacle loose litter or garbage: bags, boxes or dumped items (not a bin)?", "maps": [{"tag": "litter-garbage", "when": "present"}]},
+        {"key": "narrow", "question": "Does the obstacle leave clearly too little width to pass in a wheelchair (less than about 1 meter of clear path)?", "maps": [{"tag": "narrow", "when": "present"}]},
+        {"key": "outdoor_dining", "question": "Is the obstacle an outdoor dining area: restaurant tables, chairs or a dining enclosure on the walking path?", "maps": [{"tag": "outdoor-dining-area", "when": "present"}]},
+        {"key": "parked_bike", "question": "Is the obstacle a parked bicycle (or a bike rack with bicycles) in the path?", "maps": [{"tag": "parked-bike", "when": "present"}]},
+        {"key": "parked_car", "question": "Is the obstacle a parked car, van or truck on the walking path or across a curb ramp?", "maps": [{"tag": "parked-car", "when": "present"}]},
+        {"key": "parked_scooter_motorcycle", "question": "Is the obstacle a parked scooter, moped or motorcycle?", "maps": [{"tag": "parked-scooter-motorcycle", "when": "present"}]},
+        {"key": "pole", "question": "Is the obstacle a pole or post: a utility pole, lamp post, signal pole or bollard?", "maps": [{"tag": "pole", "when": "present"}]},
+        {"key": "sign", "question": "Is the obstacle a sign: a street sign on its post, a sandwich board or an advertising sign?", "maps": [{"tag": "sign", "when": "present"}]},
+        {"key": "stairs", "question": "Is the obstacle a set of stairs or steps in the walking path?", "maps": [{"tag": "stairs", "when": "present"}]},
+        {"key": "street_vendor", "question": "Is the obstacle a street vendor's stall, cart or goods?", "maps": [{"tag": "street-vendor", "when": "present"}]},
+        {"key": "trash_recycling_can", "question": "Is the obstacle a trash, recycling or compost bin or can?", "maps": [{"tag": "trash-recycling-can", "when": "present"}]},
+        {"key": "tree", "question": "Is the obstacle a tree: its trunk, its roots or its pit in the path?", "maps": [{"tag": "tree", "when": "present"}]},
+        {"key": "vegetation", "question": "Is the obstacle overgrown vegetation other than a tree trunk: bushes, hedges, branches or tall weeds reaching into the path?", "maps": [{"tag": "vegetation", "when": "present"}]},
+        {"key": "mailbox", "question": "Is the obstacle a mailbox or postal collection box?", "maps": [{"tag": "mailbox", "when": "present"}]},
+        {"key": "seating", "question": "Is the obstacle seating, such as a bench or fixed chairs?", "maps": [{"tag": "seating", "when": "present"}]},
+        {"key": "uneven_slanted", "question": "Is the obstacle a section of path that is itself uneven or steeply tilted sideways?", "maps": [{"tag": "uneven-slanted", "when": "present"}]}
+      ]
+    },
+    "SurfaceProblem": {
+      "feature": "sidewalk surface problem",
+      "type_note": "The label marks a problem with the walking surface itself.",
+      "questions": [
+        {"key": "target_visible", "question": "Is a problem with the walking surface visible at or very near the center of the image?", "maps": []},
+        {"key": "brick_cobblestone", "question": "Is the walking surface at the center made of brick, cobblestone or setts?", "maps": [{"tag": "brick-cobblestone", "when": "present"}]},
+        {"key": "bumpy", "question": "Is the surface visibly bumpy or rough, so that a wheelchair would be jolted?", "maps": [{"tag": "bumpy", "when": "present"}]},
+        {"key": "construction", "question": "Is the surface problem caused by construction work: a dug-up or temporarily patched surface, plates or a work area?", "maps": [{"tag": "construction", "when": "present"}]},
+        {"key": "cracks", "question": "Are there cracks in the walking surface?", "maps": [{"tag": "cracks", "when": "present"}]},
+        {"key": "grass", "question": "Is grass or are weeds growing through or over the walking surface?", "maps": [{"tag": "grass", "when": "present"}]},
+        {"key": "height_difference", "question": "Is there an abrupt vertical step between adjacent parts of the surface, such as one slab lifted above the next?", "maps": [{"tag": "height-difference", "when": "present"}]},
+        {"key": "narrow_sidewalk", "question": "Is the usable sidewalk clearly too narrow for a wheelchair (less than about 1 meter wide)?", "maps": [{"tag": "narrow-sidewalk", "when": "present"}]},
+        {"key": "rail_tram_track", "question": "Do rail or tram tracks run through the walking surface?", "maps": [{"tag": "rail-tram-track", "when": "present"}]},
+        {"key": "sand_gravel", "question": "Is the walking surface sand, gravel or loose dirt, or covered by it?", "maps": [{"tag": "sand-gravel", "when": "present"}]},
+        {"key": "uncovered_manhole", "question": "Is there an open or uncovered manhole or utility hole in the walking surface?", "maps": [{"tag": "uncovered-manhole", "when": "present"}]},
+        {"key": "uneven_slanted", "question": "Is the surface uneven or tilted sideways (a visible cross slope or warped, sunken or heaved panels)?", "maps": [{"tag": "uneven-slanted", "when": "present"}]},
+        {"key": "utility_panel", "question": "Is there a utility cover, access panel, grate or metal plate set in the walking surface at the center?", "maps": [{"tag": "utility-panel", "when": "present"}]},
+        {"key": "very_broken", "question": "Is the surface severely broken: large missing pieces, rubble or deep holes, beyond ordinary cracking?", "maps": [{"tag": "very-broken", "when": "present"}]}
+      ]
+    }
+  }
+}

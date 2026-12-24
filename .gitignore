@@ -17,3 +17,6 @@ notebooks/models/
 datasets/
 inference-results/
 results/
+
+# Data and API responses of the Gemini teacher pilot (teacher_pilot/README.md).
+teacher_pilot/work/
