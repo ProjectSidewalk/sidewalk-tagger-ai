@@ -301,7 +301,7 @@ def classify(status, content_type, text):
 
 
 def http_json(method, url, auth, throttle, ocfg, body=None, raw_body=None, headers=None, errlog=None,
-              project=None, want_json=True, retry_read_timeout=True):
+              project=None, want_json=True, retry_read_timeout=True, retry_ambiguous=True):
     """One logical HTTP call with pacing, bounded retries, backoff with full jitter and a 401 refresh.
 
     Returns ``(status, payload)`` where payload is parsed JSON (or bytes when ``want_json`` is False).
@@ -311,6 +311,11 @@ def http_json(method, url, auth, throttle, ocfg, body=None, raw_body=None, heade
     A read timeout means the server may have processed the request, so calls that cost money or
     create something (``generateContent``, creating a batch job) pass ``retry_read_timeout=False``:
     retrying could pay twice or create a second job. Reads and idempotent uploads retry.
+
+    ``retry_ambiguous=False`` is the stricter rule for creating a batch job, where one duplicate costs
+    hundreds of dollars. Any failure that can happen after the server acted (a read timeout, a 5xx, a
+    dropped connection, a 200 whose body isn't JSON) raises ``TimeoutError`` instead of retrying. A
+    connect timeout, 429 or HTML 404 still retries, because no job was created.
 
     ``errlog(record)`` receives one dict per failed attempt: status, reason and the first 300
     characters of the body. Request headers are never recorded.
@@ -324,18 +329,19 @@ def http_json(method, url, auth, throttle, ocfg, body=None, raw_body=None, heade
             h["x-goog-user-project"] = project
         if body is not None:
             h["Content-Type"] = "application/json"
+        ambiguous = False
         try:
             r = requests.request(method, url, headers=h, json=body, data=raw_body, timeout=(30, ocfg["timeout_s"]))
             ctype, status = r.headers.get("Content-Type", ""), r.status_code
             kind, reason = classify(status, ctype, r.text[:200] if want_json or status != 200 else "")
             snippet = r.text[:300] if kind != "ok" else ""
             retry_after = r.headers.get("Retry-After")
-            read_timeout = False
+            read_timeout, ambiguous = False, status >= 500 or (status == 200 and kind != "ok")
         except requests.exceptions.ReadTimeout:
             kind, reason, snippet, status, retry_after, read_timeout = "transient", "read_timeout", "", None, None, True
         except requests.exceptions.RequestException as e:
             kind, reason, snippet, status, retry_after = "transient", type(e).__name__, "", None, None
-            read_timeout = False
+            read_timeout, ambiguous = False, not isinstance(e, requests.exceptions.ConnectTimeout)
         if kind == "ok":
             throttle.success()
             if not want_json:
@@ -343,7 +349,7 @@ def http_json(method, url, auth, throttle, ocfg, body=None, raw_body=None, heade
             try:
                 return status, r.json()
             except ValueError:
-                kind, reason, snippet = "transient", "not_json", r.text[:300]
+                kind, reason, snippet, ambiguous = "transient", "not_json", r.text[:300], True
         if status == 401 and not refreshed:
             auth.token(force=True)
             refreshed = True
@@ -351,7 +357,7 @@ def http_json(method, url, auth, throttle, ocfg, body=None, raw_body=None, heade
         if errlog:
             errlog({"ts": utcnow(), "url": url.split("?")[0], "attempt": attempt, "status": status,
                     "reason": reason, "body": snippet})
-        if read_timeout and not retry_read_timeout:
+        if (read_timeout and not (retry_read_timeout and retry_ambiguous)) or (ambiguous and not retry_ambiguous):
             throttle.failure()
             raise TimeoutError(reason)
         if kind == "fatal":
@@ -655,7 +661,7 @@ def submit_batch(cfg, arm, items, uris, auth, throttle, run_name, errlog=None):
     if cfg["generation"].get("billing_labels"):
         body["labels"] = {"experiment": "tagger-teacher-pilot", "arm": arm["name"]}
     _, job = http_json("POST", batch_jobs_url(cfg), auth, throttle, cfg["online"], body=body, errlog=errlog,
-                       project=cfg["project"]["project"], retry_read_timeout=False)
+                       project=cfg["project"]["project"], retry_read_timeout=False, retry_ambiguous=False)
     return job, f"{base}/output"
 
 

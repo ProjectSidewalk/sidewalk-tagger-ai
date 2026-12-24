@@ -536,6 +536,58 @@ def test_batch_brake():
     assert not tp_gemini.batch_brake(cfg, [fine, fine, timeout])[0]
 
 
+@pytest.mark.parametrize("first, posts", [("504", 1), ("reset", 1), ("not_json", 1), ("read_timeout", 1),
+                                          ("connect_timeout", 2), ("429", 2)])
+def test_ambiguous_batch_create_is_not_retried_and_keeps_its_reservation(tmp_path, monkeypatch, first, posts):
+    """A failure that can follow a created job must not send a second create, and must stay in the ledger."""
+    import types
+    import requests
+    exc = {"reset": requests.exceptions.ConnectionError, "read_timeout": requests.exceptions.ReadTimeout,
+           "connect_timeout": requests.exceptions.ConnectTimeout}
+    creates = []
+
+    def reply(status, text):
+        return types.SimpleNamespace(status_code=status, text=text, content=text.encode(),
+                                     headers={"Content-Type": "application/json"}, json=lambda: json.loads(text))
+
+    def fake_request(method, url, **kw):
+        if not url.endswith("/batchPredictionJobs"):
+            return reply(200, "{}")
+        creates.append(url)
+        if len(creates) > 1:
+            return reply(200, '{"name": "jobs/2"}')
+        if first in exc:
+            raise exc[first]("fake")
+        return reply(200, "<oops") if first == "not_json" else reply(int(first), "{}")
+
+    monkeypatch.setattr(requests, "request", fake_request)
+    monkeypatch.setattr(tp_gemini.time, "sleep", lambda s: None)
+    monkeypatch.setattr(pilot, "upload_crops", lambda *a: {"seattle-wa:1": "gs://b/1.jpg"})
+    monkeypatch.setattr(tp_gemini, "batch_line", lambda *a: {})
+    cfg = json.loads(json.dumps(CFG))
+    arm = cfg["arms"][0]
+    cfg["prices"] = {arm["model"]: {"input": 2.0, "output": 10.0, "batch_factor": 0.5}}
+    cfg["project"]["credit_expires"] = "2999-01-01"
+    cfg["batch"].update({"gcs_bucket": "fake-bucket", "last_submit_date": "2999-01-01"})
+    p = {"jobs": str(tmp_path / "jobs.jsonl"), "errors": str(tmp_path / "errors.jsonl"), "responses": str(tmp_path / "r")}
+    ledger = tp_gemini.Ledger(100.0)
+    auth = types.SimpleNamespace(token=lambda force=False: "t")
+    throttle = types.SimpleNamespace(wait=lambda: None, success=lambda: None, failure=lambda: None)
+
+    def submit():
+        return pilot.submit_arm_batch(cfg, PROMPTS, arm, [{"label_uid": "seattle-wa:1"}], p,
+                                      types.SimpleNamespace(run="t", max_usd=100.0), ledger, auth, throttle)
+
+    if posts == 1:
+        with pytest.raises(SystemExit, match="may or may not exist"):
+            submit()
+        assert pilot.job_states(p)[0]["state"] == "unconfirmed"
+    else:
+        assert submit()["job"] == "jobs/2"
+    assert len(creates) == posts
+    assert pilot.load_ledger(cfg, p, 100.0).total() == pytest.approx(ledger.total()) and ledger.total() > 0
+
+
 def test_expiry_and_batch_cutoff_are_checked_per_request(tmp_path, monkeypatch):
     import datetime as dt
     utc = dt.timezone.utc

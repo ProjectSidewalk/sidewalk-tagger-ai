@@ -496,13 +496,14 @@ def submit_arm_batch(cfg, prompts, arm, todo, p, args, ledger, auth, throttle):
         job, out_prefix = tp_gemini.submit_batch(cfg, arm, Work(todo, prompts), uris, auth, throttle, args.run,
                                                  errlog=lambda r: tp_gemini.append_jsonl(p["errors"], {"arm": arm["name"], **r}))
     except TimeoutError:
-        # The create call timed out after it was sent, so a job may exist. Keep the reservation on
+        # The create call failed in a way that can follow a created job (timeout, 5xx, dropped
+        # connection, unreadable reply). Keep the reservation on
         # disk, so that later runs still count it, and leave the decision to a person.
         name = f"unconfirmed/{arm['name']}/{tp_gemini.utcnow()}"
         tp_gemini.append_jsonl(p["jobs"], {"job": name, "arm": arm["name"], "model": arm["model"], "state": "unconfirmed",
                                            "submitted": tp_gemini.utcnow(), "n": len(todo), "reserved_usd": reserve,
                                            "output_prefix": None, "uris": {}})
-        raise SystemExit(f"[{arm['name']}] creating the batch job timed out, so a job may or may not exist. ${reserve:.2f} "
+        raise SystemExit(f"[{arm['name']}] creating the batch job got no clear answer, so a job may or may not exist. ${reserve:.2f} "
                          f"stays reserved under '{name}'. Look in the Cloud console (Vertex AI, Batch predictions, project "
                          f"{cfg['project']['project']}). If no job exists, append "
                          f'{{"job": "{name}", "state": "collected"}} to batch_jobs.jsonl to release the reservation.')

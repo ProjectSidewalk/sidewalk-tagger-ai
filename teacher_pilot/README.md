@@ -155,7 +155,8 @@ in three batch rounds: hydrogen-low $418.39, carbon-low $549.93. Scored on the 2
 - **SurfaceProblem precision is low against gold** (cracks 0.70, bumpy 0.30) with high recall, the pattern of gold
   omissions: a gold 0 means nobody applied the tag. 28,033 (crop, tag) disagreements are in
   `review_disagreements.csv`, 779 of them marked for expert review; that review decides the true precision.
-- **The arms agree moderately:** median Cohen's kappa 0.72 across tags, the same on validated and unvalidated crops.
+- **The arms agree moderately:** median Cohen's kappa about 0.73 across the 53 tags for present vs not
+  present (0.72 on validated crops, 0.73 on unvalidated), or 0.63 when "can't tell" counts as its own answer.
 
 ## Design decisions
 
@@ -258,16 +259,9 @@ positives go to `review_unscored_tags.csv`). Launch dates and per-city exclusion
 
 ## Not verified
 
-- **No Gemini call was made while writing this.** The request body, `thinkingConfig.thinkingLevel`,
-  `responseSchema`, `labels`, and the `usageMetadata` field names follow the Vertex REST API as mirrored in
-  `google-genai` 3.6.1's type definitions (which list `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, `XHIGH`); none was
-  confirmed against a Gemini 4 model. A wrong field returns a 400, which stops the run before it spends anything.
-- **Batch.** Whether `batchPredictionJobs` accepts Gemini 4 models at location `global`, the JSONL line shape
-  (`{"request": ...}` with `fileData` URIs), the output layout, and whether output lines echo the request (used to
-  match a line to its `label_uid`) are all unverified. `batch-check` is how to find out.
-- **Whether thinking tokens count against `maxOutputTokens`** for these models. The worst-case reservation assumes
-  they do; online, a response that costs more than the reservation stops the arm, and the batch brake refuses a
-  full batch job until the arm's own responses show the assumption holds.
+- **Superseded by the runs above.** `pilot2` and `full1` confirmed that online calls and `batchPredictionJobs` at
+  location `global` accept these requests for `gemini-4-hydrogen` and `gemini-4-carbon` at level `LOW`, and that output
+  lines can be matched to their `label_uid`. In `full1`, no batch response cost more than its worst-case reservation.
 - **Token estimates** in `[estimates]` are assumptions. Step 6 gives the real numbers.
 - **Whether `gemini-4-argon` accepts the same thinking levels** as the other three.
 - **The other three label types' leak-free counts.** Only Walla Walla was joined while writing this.
